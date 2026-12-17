@@ -39,10 +39,16 @@ def test_zig_function_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing function code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    function_chunks = [c for c in chunks if "add" in c.code or "multiply" in c.code]
-    assert len(function_chunks) > 0, f"Should find chunks with function code"
+    func_chunks = [c for c in chunks if c.chunk_type == ChunkType.FUNCTION]
+    func_symbols = {c.symbol for c in func_chunks}
+    assert "add" in func_symbols, f"Expected 'add' chunk, got: {sorted(func_symbols)}"
+
+    # Small adjacent functions may be merged; both must stay in function chunks
+    func_code = "\n".join(c.code for c in func_chunks)
+    assert "pub fn add(a: i32, b: i32) i32" in func_code
+    assert "return a + b;" in func_code
+    assert "fn multiply(x: i32, y: i32) i32" in func_code
+    assert "return x * y;" in func_code
 
 
 def test_zig_struct_parsing(parser_factory):
@@ -67,10 +73,19 @@ def test_zig_struct_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing struct code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    struct_chunks = [c for c in chunks if "Point" in c.code or "Rectangle" in c.code]
-    assert len(struct_chunks) > 0, f"Should find chunks with struct code"
+    struct_chunks = {c.symbol: c for c in chunks if c.chunk_type == ChunkType.CLASS}
+    assert set(struct_chunks) == {"Point", "Rectangle"}, (
+        f"Got struct chunks: {sorted(struct_chunks)}"
+    )
+    assert struct_chunks["Point"].metadata.get("kind") == "struct"
+    assert struct_chunks["Rectangle"].metadata.get("kind") == "struct"
+    assert "y: f64," in struct_chunks["Point"].code
+    assert "height: f64," in struct_chunks["Rectangle"].code
+
+    # The method declared inside Point is indexed as a function
+    init_chunk = next((c for c in chunks if c.symbol == "init"), None)
+    assert init_chunk is not None, "Should find the Point.init method"
+    assert init_chunk.chunk_type == ChunkType.FUNCTION
 
 
 def test_zig_enum_parsing(parser_factory):
@@ -94,10 +109,16 @@ def test_zig_enum_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing enum code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    enum_chunks = [c for c in chunks if "Color" in c.code or "Direction" in c.code]
-    assert len(enum_chunks) > 0, f"Should find chunks with enum code"
+    enum_chunks = [c for c in chunks if c.chunk_type == ChunkType.ENUM]
+    enum_symbols = {c.symbol for c in enum_chunks}
+    assert "Color" in enum_symbols, f"Expected 'Color', got: {sorted(enum_symbols)}"
+    assert all(c.metadata.get("kind") == "enum" for c in enum_chunks)
+
+    # Small adjacent enums may be merged, but every variant must stay in enum chunks
+    enum_code = "\n".join(c.code for c in enum_chunks)
+    assert "const Direction = enum" in enum_code
+    for variant in ["Red", "Green", "Blue", "North", "South", "East", "West"]:
+        assert f"{variant}," in enum_code, f"Missing enum variant {variant}"
 
 
 def test_zig_import_parsing(parser_factory):
@@ -112,10 +133,11 @@ def test_zig_import_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing import code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    import_chunks = [c for c in chunks if "@import" in c.code]
-    assert len(import_chunks) > 0, f"Should find chunks with import statements"
+    # Every import declaration must be kept, with its binding name and import path
+    all_code = "\n".join(c.code for c in chunks)
+    assert 'const std = @import("std");' in all_code
+    assert 'const builtin = @import("builtin");' in all_code
+    assert 'const my_module = @import("my_module.zig");' in all_code
 
 
 def test_zig_comment_parsing(parser_factory):
@@ -151,10 +173,19 @@ def test_zig_variable_parsing(parser_factory):
 
     chunks = parser.parse_content(sample_code, "test.zig", FileId(1))
 
-    # Should extract chunks containing variable code
-    assert len(chunks) > 0, "Should extract at least one chunk"
-    var_chunks = [c for c in chunks if any(name in c.code for name in ["PI", "counter", "VERSION"])]
-    assert len(var_chunks) > 0, f"Should find chunks with variable declarations"
+    var_chunks = [c for c in chunks if c.chunk_type == ChunkType.VARIABLE]
+    pi_chunk = next((c for c in var_chunks if c.symbol == "PI"), None)
+    assert pi_chunk is not None, (
+        f"Expected 'PI' chunk, got: {sorted(c.symbol for c in var_chunks)}"
+    )
+    assert pi_chunk.metadata.get("mutability") == "const"
+    assert {"name": "PI", "value": "3.14159"} in pi_chunk.metadata.get("constants", [])
+
+    # Small adjacent declarations may be merged; all must stay in variable chunks
+    var_code = "\n".join(c.code for c in var_chunks)
+    assert "const PI = 3.14159;" in var_code
+    assert "var counter: i32 = 0;" in var_code
+    assert 'pub const VERSION = "1.0.0";' in var_code
 
 
 def test_zig_complex_code(parser_factory):
