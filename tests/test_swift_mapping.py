@@ -53,10 +53,13 @@ struct Point {
         assert len(chunks) > 0, "Should capture struct declaration"
         assert "Point" in symbols, f"Expected 'Point' in symbols, got: {sorted(symbols)}"
 
-        # Check for value_type metadata
-        struct_chunks = [c for c in chunks if c.chunk_type == ChunkType.CLASS and "Point" in c.symbol]
-        if struct_chunks and struct_chunks[0].metadata:
-            assert struct_chunks[0].metadata.get("value_type") is True, "Struct should be marked as value type"
+        struct_chunk = find_chunk(chunks, ChunkType.CLASS, "Point")
+        assert struct_chunk.metadata.get("kind") == "struct", (
+            f"Expected kind='struct', got: {struct_chunk.metadata}"
+        )
+        assert struct_chunk.metadata.get("value_type") is True, (
+            f"Struct should be marked as value type, got: {struct_chunk.metadata}"
+        )
 
     def test_captures_protocol_declaration(self):
         """Test that a protocol is an INTERFACE chunk named by the protocol alone."""
@@ -106,13 +109,13 @@ actor BankAccount {
         has_actor = any("BankAccount" in s for s in symbols)
         assert has_actor, f"Expected 'BankAccount' in symbols, got: {sorted(symbols)}"
 
-        # Check for concurrency metadata
-        actor_chunks = [c for c in chunks if "BankAccount" in c.symbol]
-        if actor_chunks and actor_chunks[0].metadata:
-            # Actor should have concurrency metadata
-            metadata = actor_chunks[0].metadata
-            assert metadata.get("concurrency") is True or metadata.get("kind") == "actor", \
-                "Actor should have concurrency metadata or kind=actor"
+        metadata = find_chunk(chunks, ChunkType.CLASS, "actor BankAccount").metadata
+        assert metadata.get("kind") == "actor", (
+            f"Expected kind='actor', got: {metadata}"
+        )
+        assert metadata.get("concurrency") is True, (
+            f"Actor should have concurrency=True, got: {metadata}"
+        )
 
 
 class TestSwiftFunctions:
@@ -173,10 +176,10 @@ struct Number {
         has_failable_init = "init?" in symbols
         assert has_failable_init, f"Expected 'init?' in symbols, got: {sorted(symbols)}"
 
-        # Check metadata
-        init_chunks = [c for c in chunks if "init?" in c.symbol]
-        if init_chunks and init_chunks[0].metadata:
-            assert init_chunks[0].metadata.get("failable") is True, "Failable init should have failable=True"
+        init_chunk = find_chunk(chunks, ChunkType.CONSTRUCTOR, "init?")
+        assert init_chunk.metadata.get("failable") is True, (
+            f"Failable init should have failable=True, got: {init_chunk.metadata}"
+        )
 
     def test_captures_deinitializer(self):
         """Test that deinit methods are captured."""
@@ -908,8 +911,11 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors
-        assert len(chunks) > 0, "Should parse file with block comments"
+        # QUIRK (#593): like line comments, the block comment is absorbed into
+        # the CLASS chunk that follows it; there is no separate COMMENT chunk.
+        assert_chunk_contains(
+            chunks, "/* This is a\n   block comment */", ChunkType.CLASS, "MyClass"
+        )
 
     def test_captures_doc_comments(self):
         """Test that documentation comments (///) are captured."""
@@ -923,8 +929,18 @@ class MyClass {
 """
         chunks = parse_swift(content)
 
-        # Should parse without errors and potentially capture doc comments
-        assert len(chunks) > 0, "Should parse file with doc comments"
+        # QUIRK (#593): '///' lines are absorbed into the declaration they
+        # document; there is no separate COMMENT chunk.
+        assert_chunk_contains(
+            chunks,
+            "/// This is a documentation comment\n/// It can span multiple lines",
+            ChunkType.CLASS,
+            "MyClass",
+        )
+        property_chunk = find_chunk(chunks, ChunkType.PROPERTY)
+        assert property_chunk.code.startswith("/// Property documentation\n"), (
+            f"Property doc comment not kept with its property: {property_chunk.code!r}"
+        )
 
 
 class TestSwiftImports:
